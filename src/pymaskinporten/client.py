@@ -5,6 +5,7 @@ from pymaskinporten.config import MaskinportenSecrets, load_config
 from pymaskinporten.request_token import (
     ApiEnv,
     _resolve_endpoints,
+    _resolve_scope,
     request_maskinporten_token,
 )
 
@@ -12,26 +13,32 @@ from pymaskinporten.request_token import (
 class MaskinportenClient:
     """
     Requests Maskinporten access tokens and reuses each one until shortly before it
-    expires.
+    expires. Tokens are cached per scope, so one client can serve several scopes.
 
-    The client is thread-safe: when the cached token has expired, one thread fetches a
+    The client is thread-safe: when a cached token has expired, one thread fetches a
     new token and the others wait for it instead of sending their own requests.
 
     Args:
         config: The credentials to use. If None, they are read once with
             `load_config()` when the client is created.
         api_env: The Maskinporten environment, "test" or "prod".
+        scope: The default scope for `get_token()`. Defaults to `config.SCOPE`.
         refresh_margin: Seconds before the token expires at which to fetch a new one.
         token_url: The token endpoint to call. Defaults to the `api_env` endpoint.
         audience: The JWT audience. Defaults to the `api_env` issuer.
 
     Raises:
-        ValueError: If `api_env` is not "test" or "prod", or `refresh_margin` is
-            negative.
+        ValueError: If `api_env` is not "test" or "prod", `scope` is blank, or
+            `refresh_margin` is negative.
 
     Examples:
         client = MaskinportenClient(api_env="prod")
         headers = {"Authorization": f"Bearer {client.get_token()}"}
+
+        # One client, a token per scope; SCOPE need not be set
+        client = MaskinportenClient(load_config(read_scope=False), api_env="prod")
+        client.get_token("org:api.read")
+        client.get_token("org:api.write")
     """
 
     def __init__(
@@ -39,6 +46,7 @@ class MaskinportenClient:
         config: MaskinportenSecrets | None = None,
         api_env: ApiEnv = "test",
         *,
+        scope: str | None = None,
         refresh_margin: float = 10,
         token_url: str | None = None,
         audience: str | None = None,
@@ -49,39 +57,52 @@ class MaskinportenClient:
             api_env, token_url, audience
         )
         self._config = config if config is not None else load_config()
+        # Check a given default scope now; a missing one only fails in get_token(),
+        # since every call may name its own scope
+        self._scope = _resolve_scope(self._config, scope) if scope is not None else None
         self._api_env: ApiEnv = api_env
         self._refresh_margin = refresh_margin
         self._lock = threading.Lock()
-        self._token: str | None = None
-        self._expires_at = 0.0
+        # scope -> (token, monotonic time at which to fetch a new one)
+        self._tokens: dict[str, tuple[str, float]] = {}
 
-    def get_token(self) -> str:
+    def get_token(self, scope: str | None = None) -> str:
         """
-        Returns a valid access token, fetching a new one if the cached one is missing
-        or about to expire.
+        Returns a valid access token for `scope`, fetching a new one if the cached
+        one is missing or about to expire.
+
+        Args:
+            scope: The space-delimited scopes to request. Defaults to the client's
+                `scope`, then to `config.SCOPE`.
 
         Raises:
+            ValueError: If no scope is given or configured, or `scope` is blank.
             MaskinportenTokenError: If a new token is needed and the request fails.
         """
+        scope = _resolve_scope(
+            self._config, scope if scope is not None else self._scope
+        )
         with self._lock:
-            if self._token is None or monotonic() >= self._expires_at:
-                # Count the lifetime from before the request, so network time can
-                # only make the cached token expire early, never late
-                requested_at = monotonic()
-                token, expires_in = request_maskinporten_token(
-                    self._api_env,
-                    config=self._config,
-                    token_url=self._token_url,
-                    audience=self._audience,
-                )
-                self._token = token
-                self._expires_at = requested_at + max(
-                    0, expires_in - self._refresh_margin
-                )
-            return self._token
+            cached = self._tokens.get(scope)
+            if cached is not None and monotonic() < cached[1]:
+                return cached[0]
+            # Count the lifetime from before the request, so network time can
+            # only make the cached token expire early, never late
+            requested_at = monotonic()
+            token, expires_in = request_maskinporten_token(
+                self._api_env,
+                config=self._config,
+                token_url=self._token_url,
+                audience=self._audience,
+                scope=scope,
+            )
+            self._tokens[scope] = (
+                token,
+                requested_at + max(0, expires_in - self._refresh_margin),
+            )
+            return token
 
     def clear_cache(self) -> None:
-        """Drops the cached token, so the next `get_token()` fetches a new one."""
+        """Drops the cached tokens, so the next `get_token()` fetches new ones."""
         with self._lock:
-            self._token = None
-            self._expires_at = 0.0
+            self._tokens.clear()

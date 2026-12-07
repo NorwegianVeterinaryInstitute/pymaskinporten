@@ -197,3 +197,21 @@ def test_success_is_logged_not_printed(secrets, mocked_post, caplog, capsys):
 
     assert "scope:a" in caplog.text
     assert capsys.readouterr().out == ""
+
+
+@pytest.mark.unit
+def test_scope_argument_overrides_config(secrets, mocked_post):
+    request_maskinporten_token(config=secrets, scope="scope:b")
+
+    assertion = mocked_post.call_args.kwargs["data"]["assertion"]
+    claims = jwt.decode(assertion, options={"verify_signature": False})
+    assert claims["scope"] == "scope:b"
+
+
+@pytest.mark.unit
+def test_missing_scope_raises_before_request(secrets, mocked_post):
+    no_scope = secrets.model_copy(update={"SCOPE": None})
+
+    with pytest.raises(ValueError, match="No scope"):
+        request_maskinporten_token(config=no_scope)
+    mocked_post.assert_not_called()

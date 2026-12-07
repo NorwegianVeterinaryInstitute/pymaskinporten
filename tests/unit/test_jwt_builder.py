@@ -26,3 +26,16 @@ def test_jwt_contains_expected_claims(real_private_key_pem):
     assert "iat" in decoded
     assert "exp" in decoded
     assert "jti" in decoded
+
+
+def test_scope_argument_overrides_config(real_private_key_pem):
+    cfg = MaskinportenSecrets(
+        PRIVATE_KEY=real_private_key_pem,
+        MASKINPORTEN_CLIENT_ID="my-client",
+        KID="my-kid",
+    )
+
+    token = build_jwt(cfg, TEST_MASKINPORTEN_ISSUER, scope="other:scope")
+
+    decoded = jwt.decode(token, options={"verify_signature": False})
+    assert decoded["scope"] == "other:scope"

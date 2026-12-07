@@ -71,7 +71,9 @@ def _error_from_response(response: httpx.Response) -> MaskinportenTokenError:
     )
 
 
-def build_jwt(cfg: MaskinportenSecrets, issuer_url: str) -> str:
+def build_jwt(
+    cfg: MaskinportenSecrets, issuer_url: str, scope: str | None = None
+) -> str:
     """
     A helper function to build a JWT assertion for Maskinporten token requests.
 
@@ -79,9 +81,13 @@ def build_jwt(cfg: MaskinportenSecrets, issuer_url: str) -> str:
         cfg: The configuration object containing necessary credentials.
         issuer_url (str): Maskinporten's issuer identifier, used as the JWT audience,
             e.g. "https://test.maskinporten.no/".
+        scope: The space-delimited scopes to request. Defaults to `cfg.SCOPE`.
 
     Returns:
         str: The encoded JWT assertion.
+
+    Raises:
+        ValueError: If neither `scope` nor `cfg.SCOPE` is set, or `scope` is blank.
     """
 
     header = {"kid": cfg.KID}
@@ -89,7 +95,7 @@ def build_jwt(cfg: MaskinportenSecrets, issuer_url: str) -> str:
     payload = {
         "aud": issuer_url,
         "iss": cfg.MASKINPORTEN_CLIENT_ID,
-        "scope": cfg.SCOPE,
+        "scope": _resolve_scope(cfg, scope),
         "iat": datetime.now(tz=UTC),
         "exp": datetime.now(tz=UTC) + timedelta(minutes=1),
         "jti": str(uuid.uuid4()),
@@ -106,6 +112,7 @@ def request_maskinporten_token(
     *,
     token_url: str | None = None,
     audience: str | None = None,
+    scope: str | None = None,
 ) -> tuple[str, int]:
     """
     Requests an access token from Maskinporten.
@@ -119,12 +126,13 @@ def request_maskinporten_token(
             that server receives an assertion it could use with Maskinporten.
         audience: The JWT audience. Defaults to the `api_env` issuer, e.g.
             "https://test.maskinporten.no/".
+        scope: The space-delimited scopes to request. Defaults to `config.SCOPE`.
 
     Returns:
         tuple: The access token (str) and its lifetime in seconds (int).
 
     Raises:
-        ValueError: If `api_env` is not "test" or "prod".
+        ValueError: If `api_env` is not "test" or "prod", or there is no scope.
         MaskinportenTokenError: If the token request fails.
 
     Examples:
@@ -133,13 +141,18 @@ def request_maskinporten_token(
         request_maskinporten_token(
             token_url="http://localhost:6969/token", audience="http://localhost:6969/"
         )
+        request_maskinporten_token(
+            "prod", config=load_config(read_scope=False), scope="org:api.read"
+        )
     """
 
     token_url, audience = _resolve_endpoints(api_env, token_url, audience)
 
     cfg = config if config is not None else load_config()
 
-    jwt_assertion = build_jwt(cfg, audience)
+    scope = _resolve_scope(cfg, scope)
+
+    jwt_assertion = build_jwt(cfg, audience, scope)
 
     try:
         response = httpx.post(
@@ -155,10 +168,26 @@ def request_maskinporten_token(
 
     access_token, expires_in = _parse_token_response(response, token_url)
 
-    logger.info(
-        "Fetched Maskinporten access token for %s from %s", cfg.SCOPE, token_url
-    )
+    logger.info("Fetched Maskinporten access token for %s from %s", scope, token_url)
     return access_token, expires_in
+
+
+def _resolve_scope(cfg: MaskinportenSecrets, scope: str | None) -> str:
+    """Return the scope to request: `scope` if given, else `cfg.SCOPE`.
+
+    Raises:
+        ValueError: If neither is set, or `scope` is blank.
+    """
+    if scope is not None:
+        scope = scope.strip()
+        if not scope:
+            raise ValueError("scope must not be blank")
+        return scope
+    if cfg.SCOPE is None:
+        raise ValueError(
+            "No scope: pass scope=, or set SCOPE and load it with load_config()"
+        )
+    return cfg.SCOPE
 
 
 def _resolve_endpoints(

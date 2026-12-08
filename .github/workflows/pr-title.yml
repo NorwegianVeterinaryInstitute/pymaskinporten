@@ -4,12 +4,14 @@
 name: PR title
 
 on:
-  # Safe with pull_request_target: the PR code is never checked out.
-  pull_request_target:
+  # Not pull_request_target: GitHub blocks it by default in public repos, and
+  # reading the title needs only the read token pull_request gives.
+  pull_request:
     types:
       - opened
       - reopened
       - edited
+      - synchronize
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number }}

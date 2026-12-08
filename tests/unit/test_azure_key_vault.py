@@ -119,3 +119,12 @@ def test_missing_sdk_raises_install_hint(monkeypatch):
 
     with pytest.raises(RuntimeError, match=r"pymaskinporten\[azure\]"):
         config.load_config("azure", key_vault_uri=VAULT)
+
+
+@pytest.mark.unit
+def test_read_scope_false_does_not_read_scope_secret(vault):
+    del vault.secrets["SCOPE"]
+
+    cfg = config.load_config("azure", key_vault_uri=VAULT, read_scope=False)
+
+    assert cfg.SCOPE is None

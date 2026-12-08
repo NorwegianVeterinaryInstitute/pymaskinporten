@@ -75,3 +75,27 @@ def test_missing_prefixed_env_var_names_it(monkeypatch, fake_pem):
 
     with pytest.raises(RuntimeError, match="PROD_PRIVATE_KEY"):
         load_config(prefix="PROD_")
+
+
+@pytest.mark.unit
+def test_read_scope_false_skips_scope(monkeypatch, fake_pem):
+    monkeypatch.setenv("PRIVATE_KEY", fake_pem)
+    monkeypatch.setenv("MASKINPORTEN_CLIENT_ID", "client-id")
+    monkeypatch.setenv("KID", "kid123")
+    monkeypatch.setenv("SCOPE", "scope:ignored")
+
+    cfg = load_config(read_scope=False)
+
+    assert cfg.SCOPE is None
+    assert cfg.KID == "kid123"
+
+
+@pytest.mark.unit
+def test_missing_scope_is_still_required_by_default(monkeypatch, fake_pem):
+    monkeypatch.setenv("PRIVATE_KEY", fake_pem)
+    monkeypatch.setenv("MASKINPORTEN_CLIENT_ID", "client-id")
+    monkeypatch.setenv("KID", "kid123")
+    monkeypatch.delenv("SCOPE", raising=False)
+
+    with pytest.raises(RuntimeError, match="SCOPE"):
+        load_config()

@@ -90,6 +90,7 @@ def test_settings_are_passed_to_request(secrets, mocked_request):
         config=secrets,
         token_url="http://localhost:6969/token",
         audience="http://localhost:6969/",
+        scope="scope:a",
     )
 
 
@@ -141,3 +142,87 @@ def test_concurrent_callers_share_one_request(secrets):
 
     assert results == ["tok"] * 8
     assert calls == 1
+
+
+@pytest.fixture
+def secrets_without_scope(secrets) -> MaskinportenSecrets:
+    return secrets.model_copy(update={"SCOPE": None})
+
+
+@pytest.mark.unit
+def test_tokens_are_cached_per_scope(secrets_without_scope, clock, mocked_request):
+    client = MaskinportenClient(secrets_without_scope)
+
+    assert client.get_token("scope:a") == "tok1"
+    assert client.get_token("scope:b") == "tok2"
+    assert client.get_token("scope:a") == "tok1"
+    assert client.get_token("scope:b") == "tok2"
+    assert [c.kwargs["scope"] for c in mocked_request.call_args_list] == [
+        "scope:a",
+        "scope:b",
+    ]
+
+
+@pytest.mark.unit
+def test_scope_expires_independently(secrets_without_scope, clock, mocked_request):
+    mocked_request.side_effect = [("a1", 120), ("b1", 60), ("b2", 60)]
+    client = MaskinportenClient(secrets_without_scope, refresh_margin=10)
+    client.get_token("scope:a")
+    client.get_token("scope:b")
+
+    clock[0] += 55  # past b's refresh point, before a's
+
+    assert client.get_token("scope:a") == "a1"
+    assert client.get_token("scope:b") == "b2"
+
+
+@pytest.mark.unit
+def test_client_scope_is_the_default(secrets, mocked_request):
+    client = MaskinportenClient(secrets, scope="scope:client")
+
+    client.get_token()
+    client.get_token("scope:call")
+
+    assert [c.kwargs["scope"] for c in mocked_request.call_args_list] == [
+        "scope:client",
+        "scope:call",
+    ]
+
+
+@pytest.mark.unit
+def test_config_scope_is_the_last_default(secrets, mocked_request):
+    MaskinportenClient(secrets).get_token()
+
+    assert mocked_request.call_args.kwargs["scope"] == "scope:a"
+
+
+@pytest.mark.unit
+def test_missing_scope_raises_before_request(secrets_without_scope, mocked_request):
+    client = MaskinportenClient(secrets_without_scope)
+
+    with pytest.raises(ValueError, match="No scope"):
+        client.get_token()
+    mocked_request.assert_not_called()
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("blank", ["", "  "])
+def test_blank_scope_is_rejected(secrets, mocked_request, blank):
+    with pytest.raises(ValueError, match="blank"):
+        MaskinportenClient(secrets, scope=blank)
+    with pytest.raises(ValueError, match="blank"):
+        MaskinportenClient(secrets).get_token(blank)
+    mocked_request.assert_not_called()
+
+
+@pytest.mark.unit
+def test_clear_cache_drops_every_scope(secrets_without_scope, clock, mocked_request):
+    mocked_request.side_effect = [("a1", 120), ("b1", 120), ("a2", 120), ("b2", 120)]
+    client = MaskinportenClient(secrets_without_scope)
+    client.get_token("scope:a")
+    client.get_token("scope:b")
+
+    client.clear_cache()
+
+    assert client.get_token("scope:a") == "a2"
+    assert client.get_token("scope:b") == "b2"

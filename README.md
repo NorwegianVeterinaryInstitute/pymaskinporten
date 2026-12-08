@@ -169,6 +169,34 @@ thread-safe: concurrent callers share one request. In async code, call it with
 `await asyncio.to_thread(client.get_token)`. It takes the same `token_url` and `audience`
 overrides as `request_maskinporten_token`.
 
+### Several scopes
+
+A scope does not need to be stored with the credentials, because it says what the token is for,
+not who is asking.
+
+Pass the scope with `scope=`, to `request_maskinporten_token` or `MaskinportenClient`, and load
+the credentials with `read_scope=False`, which leaves `SCOPE` unread (`None`). `scope=` wins over
+`SCOPE`. If neither is set, the call raises `ValueError` before any request is sent.
+
+```python
+from pymaskinporten import MaskinportenClient, load_config, request_maskinporten_token
+
+config = load_config(read_scope=False)  # reads PRIVATE_KEY, MASKINPORTEN_CLIENT_ID, KID
+
+access_token, expires_in = request_maskinporten_token(
+    "prod", config=config, scope="org:api.read"
+)
+
+# One client, one cached token per scope
+client = MaskinportenClient(config, api_env="prod")
+client.get_token("org:api.read")
+client.get_token("org:api.write")
+
+# Or a default scope for the client
+client = MaskinportenClient(config, api_env="prod", scope="org:api.read")
+client.get_token()
+```
+
 ### Other endpoints
 
 `api_env` picks the token endpoint and the JWT audience. To call another server, such as a local

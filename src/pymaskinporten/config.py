@@ -15,7 +15,11 @@ class MaskinportenSecrets(BaseModel):
         ..., min_length=1, description="Client ID used for Maskinporten"
     )
     KID: str = Field(..., min_length=1, description="Key ID used in JWT header")
-    SCOPE: str = Field(..., min_length=1, description="Space-delimited scopes")
+    SCOPE: str | None = Field(
+        None,
+        min_length=1,
+        description="Space-delimited scopes; None if each request names its scope",
+    )
 
     @field_validator("PRIVATE_KEY")
     def validate_private_key(cls, v: str) -> str:
@@ -39,6 +43,7 @@ def load_config(
     region: str | None = None,
     project_id: str | None = None,
     prefix: str = "",
+    read_scope: bool = True,
 ) -> MaskinportenSecrets:
     """
     Loads and validates Maskinporten credentials.
@@ -63,6 +68,9 @@ def load_config(
         prefix: Prepended as-is to every environment variable or secret name, e.g.
             "PROD_" for "local" (reads PROD_KID), "maskinporten/prod/" for AWS or
             "maskinporten-prod-" for Key Vault. Use characters the source allows.
+        read_scope: Whether to read SCOPE. Set it to False when the scope is given
+            per request instead, with the `scope` argument of
+            `request_maskinporten_token()` or `MaskinportenClient`; SCOPE is then None.
 
     Returns:
         MaskinportenSecrets: The validated credentials.
@@ -78,27 +86,34 @@ def load_config(
         load_config("databricks", secret_scope="maskinporten")
         load_config("aws", region="eu-north-1", prefix="maskinporten/prod/")
         load_config("gcp", project_id="my-project", prefix="maskinporten-prod-")
+        load_config(read_scope=False)
     """
+    fields = [
+        field
+        for field in MaskinportenSecrets.model_fields
+        if read_scope or field != "SCOPE"
+    ]
+
     if deployment == "local":
-        raw = _load_local_env(prefix)
+        raw = _load_local_env(fields, prefix)
 
     elif deployment == "databricks":
         if not secret_scope:
             raise ValueError("secret_scope is required for Databricks")
-        raw = _load_databricks_secrets(secret_scope, prefix)
+        raw = _load_databricks_secrets(fields, secret_scope, prefix)
 
     elif deployment == "azure":
         if not key_vault_uri:
             raise ValueError("key_vault_uri is required for Azure Key Vault")
-        raw = _load_azure_key_vault_secrets(key_vault_uri, prefix)
+        raw = _load_azure_key_vault_secrets(fields, key_vault_uri, prefix)
 
     elif deployment == "aws":
-        raw = _load_aws_secrets(region, prefix)
+        raw = _load_aws_secrets(fields, region, prefix)
 
     elif deployment == "gcp":
         if not project_id:
             raise ValueError("project_id is required for Google Secret Manager")
-        raw = _load_gcp_secrets(project_id, prefix)
+        raw = _load_gcp_secrets(fields, project_id, prefix)
 
     else:
         raise ValueError(f"Unknown deployment type: {deployment}")
@@ -106,11 +121,11 @@ def load_config(
     return MaskinportenSecrets(**raw)
 
 
-def _load_local_env(prefix: str) -> dict[str, str]:
+def _load_local_env(fields: list[str], prefix: str) -> dict[str, str]:
     """Load secret config from environment variables."""
     config: dict[str, str] = {}
 
-    for key in MaskinportenSecrets.model_fields:
+    for key in fields:
         name = prefix + key
         value = os.getenv(name)
         if value is None:
@@ -125,7 +140,9 @@ def _secret_name(field: str, prefix: str) -> str:
     return prefix + field.replace("_", "-")
 
 
-def _load_databricks_secrets(secret_scope: str, prefix: str) -> dict[str, str]:
+def _load_databricks_secrets(
+    fields: list[str], secret_scope: str, prefix: str
+) -> dict[str, str]:
     """Load secret config from Databricks Secrets."""
     try:
         from databricks.sdk.runtime import dbutils
@@ -143,7 +160,7 @@ def _load_databricks_secrets(secret_scope: str, prefix: str) -> dict[str, str]:
 
     config: dict[str, str] = {}
 
-    for key in MaskinportenSecrets.model_fields:
+    for key in fields:
         name = _secret_name(key, prefix)
         try:
             value = dbutils.secrets.get(scope=secret_scope, key=name)
@@ -157,7 +174,9 @@ def _load_databricks_secrets(secret_scope: str, prefix: str) -> dict[str, str]:
     return config
 
 
-def _load_azure_key_vault_secrets(key_vault_uri: str, prefix: str) -> dict[str, str]:
+def _load_azure_key_vault_secrets(
+    fields: list[str], key_vault_uri: str, prefix: str
+) -> dict[str, str]:
     """Load secret config from Azure Key Vault."""
     try:
         from azure.core.exceptions import AzureError, ResourceNotFoundError
@@ -174,7 +193,7 @@ def _load_azure_key_vault_secrets(key_vault_uri: str, prefix: str) -> dict[str, 
     credential = DefaultAzureCredential()
     client = SecretClient(vault_url=key_vault_uri, credential=credential)
 
-    for key in MaskinportenSecrets.model_fields:
+    for key in fields:
         name = _secret_name(key, prefix)
         try:
             value = client.get_secret(name).value
@@ -190,7 +209,9 @@ def _load_azure_key_vault_secrets(key_vault_uri: str, prefix: str) -> dict[str, 
     return config
 
 
-def _load_aws_secrets(region: str | None, prefix: str) -> dict[str, str]:
+def _load_aws_secrets(
+    fields: list[str], region: str | None, prefix: str
+) -> dict[str, str]:
     """Load secret config from AWS Secrets Manager."""
     try:
         import boto3
@@ -207,7 +228,7 @@ def _load_aws_secrets(region: str | None, prefix: str) -> dict[str, str]:
 
     config: dict[str, str] = {}
 
-    for key in MaskinportenSecrets.model_fields:
+    for key in fields:
         name = _secret_name(key, prefix)
         try:
             value = client.get_secret_value(SecretId=name).get("SecretString")
@@ -226,7 +247,9 @@ def _load_aws_secrets(region: str | None, prefix: str) -> dict[str, str]:
     return config
 
 
-def _load_gcp_secrets(project_id: str, prefix: str) -> dict[str, str]:
+def _load_gcp_secrets(
+    fields: list[str], project_id: str, prefix: str
+) -> dict[str, str]:
     """Load secret config from Google Secret Manager."""
     try:
         from google.cloud import secretmanager
@@ -244,7 +267,7 @@ def _load_gcp_secrets(project_id: str, prefix: str) -> dict[str, str]:
 
     config: dict[str, str] = {}
 
-    for key in MaskinportenSecrets.model_fields:
+    for key in fields:
         name = _secret_name(key, prefix)
         path = f"projects/{project_id}/secrets/{name}/versions/latest"
         try:

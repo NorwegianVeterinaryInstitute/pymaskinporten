@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.2.1](https://github.com/NorwegianVeterinaryInstitute/pymaskinporten/compare/v2.2.0...v2.2.1) (2026-12-08)
+
+
+### Bug Fixes
+
+* lock token fetches per scope ([#169](https://github.com/NorwegianVeterinaryInstitute/pymaskinporten/issues/169)) ([89832de](https://github.com/NorwegianVeterinaryInstitute/pymaskinporten/commit/89832de12f7be7105101cf01cee8da5409c3bb5b))
+
 ## [2.2.0](https://github.com/NorwegianVeterinaryInstitute/pymaskinporten/compare/v2.1.0...v2.2.0) (2026-12-08)
 
 

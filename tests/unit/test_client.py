@@ -144,6 +144,62 @@ def test_concurrent_callers_share_one_request(secrets):
     assert calls == 1
 
 
+@pytest.mark.unit
+def test_slow_fetch_does_not_block_other_scopes(secrets):
+    release = threading.Event()
+    started = threading.Event()
+
+    def request(*args, scope, **kwargs):
+        if scope == "scope:a":
+            started.set()
+            release.wait(5)
+        return f"tok-{scope}", 120
+
+    client = MaskinportenClient(secrets)
+    with patch("pymaskinporten.client.request_maskinporten_token", side_effect=request):
+        assert client.get_token("scope:b") == "tok-scope:b"
+        fetch_a = threading.Thread(target=lambda: client.get_token("scope:a"))
+        fetch_a.start()
+        try:
+            assert started.wait(5)
+            result = []
+            hit_b = threading.Thread(
+                target=lambda: result.append(client.get_token("scope:b"))
+            )
+            hit_b.start()
+            hit_b.join(1)
+            assert result == ["tok-scope:b"]
+        finally:
+            release.set()
+            fetch_a.join()
+
+
+@pytest.mark.unit
+def test_clear_cache_discards_fetch_in_flight(secrets):
+    release = threading.Event()
+    started = threading.Event()
+    calls = 0
+
+    def request(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            started.set()
+            release.wait(5)
+        return f"tok{calls}", 120
+
+    client = MaskinportenClient(secrets)
+    with patch("pymaskinporten.client.request_maskinporten_token", side_effect=request):
+        fetch = threading.Thread(target=client.get_token)
+        fetch.start()
+        assert started.wait(5)
+        client.clear_cache()
+        release.set()
+        fetch.join()
+        assert client.get_token() == "tok2"
+    assert calls == 2
+
+
 @pytest.fixture
 def secrets_without_scope(secrets) -> MaskinportenSecrets:
     return secrets.model_copy(update={"SCOPE": None})

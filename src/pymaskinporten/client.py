@@ -16,7 +16,8 @@ class MaskinportenClient:
     expires. Tokens are cached per scope, so one client can serve several scopes.
 
     The client is thread-safe: when a cached token has expired, one thread fetches a
-    new token and the others wait for it instead of sending their own requests.
+    new token and the others asking for the same scope wait for it instead of
+    sending their own requests. Calls for other scopes do not wait.
 
     Args:
         config: The credentials to use. If None, they are read once with
@@ -62,7 +63,13 @@ class MaskinportenClient:
         self._scope = _resolve_scope(self._config, scope) if scope is not None else None
         self._api_env: ApiEnv = api_env
         self._refresh_margin = refresh_margin
+        # Guards _scope_locks, _generation and writes to _tokens; each scope's lock
+        # guards its fetch, so a slow fetch for one scope never blocks a cache hit
+        # for another
         self._lock = threading.Lock()
+        self._scope_locks: dict[str, threading.Lock] = {}
+        # Bumped by clear_cache(), so a fetch that started before it isn't cached
+        self._generation = 0
         # scope -> (token, monotonic time at which to fetch a new one)
         self._tokens: dict[str, tuple[str, float]] = {}
 
@@ -82,13 +89,14 @@ class MaskinportenClient:
         scope = _resolve_scope(
             self._config, scope if scope is not None else self._scope
         )
-        with self._lock:
+        with self._scope_lock(scope):
             cached = self._tokens.get(scope)
             if cached is not None and monotonic() < cached[1]:
                 return cached[0]
             # Count the lifetime from before the request, so network time can
             # only make the cached token expire early, never late
             requested_at = monotonic()
+            generation = self._generation
             token, expires_in = request_maskinporten_token(
                 self._api_env,
                 config=self._config,
@@ -96,13 +104,20 @@ class MaskinportenClient:
                 audience=self._audience,
                 scope=scope,
             )
-            self._tokens[scope] = (
-                token,
-                requested_at + max(0, expires_in - self._refresh_margin),
-            )
+            with self._lock:
+                if self._generation == generation:
+                    self._tokens[scope] = (
+                        token,
+                        requested_at + max(0, expires_in - self._refresh_margin),
+                    )
             return token
+
+    def _scope_lock(self, scope: str) -> threading.Lock:
+        with self._lock:
+            return self._scope_locks.setdefault(scope, threading.Lock())
 
     def clear_cache(self) -> None:
         """Drops the cached tokens, so the next `get_token()` fetches new ones."""
         with self._lock:
+            self._generation += 1
             self._tokens.clear()

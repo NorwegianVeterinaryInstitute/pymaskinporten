@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.2.0](https://github.com/NorwegianVeterinaryInstitute/pymaskinporten/compare/v2.1.0...v2.2.0) (2026-12-08)
+
+
+### Features
+
+* allow the scope per request ([#166](https://github.com/NorwegianVeterinaryInstitute/pymaskinporten/issues/166)) ([64d9a33](https://github.com/NorwegianVeterinaryInstitute/pymaskinporten/commit/64d9a33e9ef2213cfee63c889b1302d0baa3bccb))
+
 ## [2.1.0](https://github.com/NorwegianVeterinaryInstitute/pymaskinporten/compare/v2.0.1...v2.1.0) (2026-10-20)
 
 

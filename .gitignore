@@ -13,9 +13,11 @@ wheels/
 .venv
 
 
-# Great Docs build directory (ephemeral, do not commit)
-great-docs/
 # roborev snapshots
 /.roborev/
 # CodeGraph index
 /.codegraph/
+# Great Docs build output
+/docs/_quarto/
+/docs/_site/
+/docs/.cache/

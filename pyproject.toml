@@ -70,7 +70,7 @@ dev = [
 ]
 
 docs = [
-    "great-docs",
+    "great-docs>=0.18.0",
 ]
 
 [build-system]
